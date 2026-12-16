@@ -1,3 +1,6 @@
+# APOSENTADO em 16/12/2026: o deploy passou para o Coolify (docker-compose.coolify.yml). Fica só
+# como referência e caminho de volta; não subir junto com o do Coolify (mesmos volumes).
+#
 # Deploy bundle for EasyPanel (Git-based Docker Compose import).
 # Projeto "mcp-servers", serviço "whatsapp" (desde 30/09/2026; antes: projeto "whatsapp-mcp", serviço "server").
 #
