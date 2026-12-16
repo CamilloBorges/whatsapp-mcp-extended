@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 import sys
@@ -6,9 +7,11 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import segredos as segredos_mod  # noqa: E402
 from segredos import entregar, grupos, linha_env, nome_no_cofre  # noqa: E402
 
-COFRE = {"postgres-password": "p0", "mcp-db-password": "m'1 $x", "entra-tenant-id": "t"}
+COFRE = {"postgres-password": "p0", "mcp-db-password": "m'1 $x", "entra-tenant-id": "t",
+         "gitsync-chave": "-----BEGIN-----\nabc\n-----END-----\n"}
 
 
 def leitor(chamadas):
@@ -47,6 +50,19 @@ def test_obrigatorio_ausente_nao_grava_nada(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def test_segredo_como_arquivo_fica_fora_do_env(tmp_path):
+    env = {"SEGREDOS_GIT": "POSTGRES_PASSWORD GITSYNC_CHAVE@ OUTRA_CHAVE@?"}
+    entregar(leitor([]), env, tmp_path)
+    assert (tmp_path / "git" / "GITSYNC_CHAVE").read_text() == COFRE["gitsync-chave"]
+    assert not (tmp_path / "git" / "OUTRA_CHAVE").exists()
+    assert (tmp_path / "git" / "segredos.env").read_text() == "POSTGRES_PASSWORD='p0'\n"
+
+
+def test_segredo_como_arquivo_obrigatorio_ausente(tmp_path):
+    with pytest.raises(LookupError, match="nao-existe"):
+        entregar(leitor([]), {"SEGREDOS_GIT": "NAO_EXISTE@"}, tmp_path)
+
+
 def test_quebra_de_linha_rejeitada():
     with pytest.raises(ValueError):
         linha_env("X", "a\nb")
@@ -62,3 +78,81 @@ def test_arquivo_carregado_pelo_sh_preserva_o_valor(tmp_path):
         capture_output=True, text=True, check=True,
     ).stdout
     assert saida == valor
+
+
+class _Resposta:
+    def __init__(self, corpo):
+        self.corpo = json.dumps(corpo).encode()
+
+    def read(self, *_):
+        return self.corpo
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+def _infisical_falso(monkeypatch, segredos, pedidos):
+    def urlopen(pedido, timeout):
+        pedidos.append(pedido)
+        if pedido.full_url.endswith("/universal-auth/login"):
+            return _Resposta({"accessToken": "tok", "expiresIn": 60})
+        return _Resposta({"secrets": [{"secretKey": k, "secretValue": v} for k, v in segredos.items()]})
+    monkeypatch.setattr(segredos_mod.urllib.request, "urlopen", urlopen)
+    monkeypatch.setenv("INFISICAL_URL", "https://cofre.exemplo/")
+    monkeypatch.setenv("INFISICAL_PROJETO", "proj")
+    monkeypatch.setenv("INFISICAL_CLIENT_ID", "id")
+    monkeypatch.setenv("INFISICAL_CLIENT_SECRET", "segredo")
+    monkeypatch.delenv("KEYVAULT_URL", raising=False)
+
+
+def test_infisical_le_o_ambiente_numa_requisicao_e_mapeia_o_nome(monkeypatch, tmp_path):
+    pedidos = []
+    _infisical_falso(monkeypatch, {"POSTGRES_PASSWORD": "p0", "VALOR_COM_REFERENCIA": "a${b}"}, pedidos)
+    ler = segredos_mod.fonte()()
+    assert ler("postgres-password") == "p0"
+    assert ler("valor-com-referencia") == "a${b}"
+    assert ler("nao-existe") is None
+    assert len(pedidos) == 2
+    consulta = pedidos[1].full_url
+    assert consulta.startswith("https://cofre.exemplo/api/v4/secrets?")
+    assert "projectId=proj" in consulta and "environment=prod" in consulta
+    assert "expandSecretReferences=false" in consulta
+    assert pedidos[1].get_header("Authorization") == "Bearer tok"
+    assert all(p.get_header("User-agent") == "bomgado-segredos/1.0" for p in pedidos)
+    entregar(ler, {"SEGREDOS_PG": "POSTGRES_PASSWORD"}, tmp_path)
+    assert (tmp_path / "pg" / "segredos.env").read_text() == "POSTGRES_PASSWORD='p0'\n"
+
+
+def test_infisical_vazio_e_erro(monkeypatch):
+    _infisical_falso(monkeypatch, {}, [])
+    with pytest.raises(LookupError):
+        segredos_mod.fonte()()
+
+
+def test_infisical_fora_do_ar_cai_para_o_key_vault(monkeypatch):
+    _infisical_falso(monkeypatch, {}, [])
+
+    def fora(*_a, **_k):
+        raise OSError("sem rede")
+    monkeypatch.setattr(segredos_mod.urllib.request, "urlopen", fora)
+    monkeypatch.setenv("KEYVAULT_URL", "https://kv.exemplo")
+    reserva = lambda nome: "do-cofre"  # noqa: E731
+    monkeypatch.setattr(segredos_mod, "_leitor_do_cofre", lambda: reserva)
+    assert segredos_mod.fonte()() is reserva
+
+
+def test_infisical_fora_do_ar_sem_reserva_falha(monkeypatch):
+    _infisical_falso(monkeypatch, {}, [])
+    monkeypatch.setattr(segredos_mod.urllib.request, "urlopen", lambda *_a, **_k: (_ for _ in ()).throw(OSError("x")))
+    with pytest.raises(OSError):
+        segredos_mod.fonte()()
+
+
+def test_sem_nenhum_cofre(monkeypatch):
+    for v in ("INFISICAL_CLIENT_ID", "KEYVAULT_URL"):
+        monkeypatch.delenv(v, raising=False)
+    with pytest.raises(SystemExit):
+        segredos_mod.fonte()

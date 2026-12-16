@@ -1,0 +1,356 @@
+# Deploy no Coolify (recurso Docker Compose "whatsapp", projeto mcp-servers, servidor brasil-hostinger,
+# desde 16/12/2026; antes: EasyPanel, docker-compose.easypanel.yml). Mesmos serviços e mesmo desenho
+# do arquivo do EasyPanel (ver os comentários de lá); aqui muda só o que é do Coolify:
+# - Volumes de dados (sessões das pontes e Postgres do espelho) são os do EasyPanel, como externos:
+#   a troca não copia nada. Nunca rodar este arquivo e o do EasyPanel ao mesmo tempo: duas pontes
+#   na mesma sessão derrubam o número.
+# - O whatsapp-mcp entra também na rede "easypanel" com os apelidos antigos: o Hub o chama por
+#   mcp-servers_whatsapp_whatsapp-mcp:8081 e o túnel EasyPanle leva whatsapp-mcp.bomgado.net até ele.
+# - Segredos vêm do Infisical (projeto mcp-servers, prod, identidade segredos-mcp-leitura), com o
+#   Azure Key Vault kv-bomgado-mcp de reserva se as variáveis dele estiverem definidas. No ambiente
+#   do Coolify: INFISICAL_CLIENT_ID/SECRET (variáveis de equipe INFISICAL_MCP_*), MCP_TRUSTED_HOSTS,
+#   WHISPER_URL, TZ, R2_ENDPOINT e R2_BUCKET.
+# - O recurso usa "Preserve repository" (o com_segredos.sh é montado do próprio repositório).
+
+services:
+  segredos:
+    build: ./infra/segredos
+    restart: unless-stopped
+    environment:
+      INFISICAL_URL: ${INFISICAL_URL:-https://infisical.bomgado.net}
+      INFISICAL_PROJETO: ${INFISICAL_PROJETO:-60d9daff-26a6-4e2a-a97d-658d8ecabe79}
+      INFISICAL_CLIENT_ID: ${INFISICAL_CLIENT_ID:-}
+      INFISICAL_CLIENT_SECRET: ${INFISICAL_CLIENT_SECRET:-}
+      # Reserva (Azure Key Vault kv-bomgado-mcp): opcional.
+      KEYVAULT_URL: ${KEYVAULT_URL:-}
+      AZURE_TENANT_ID: ${AZURE_TENANT_ID:-}
+      AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:-}
+      AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:-}
+      SEGREDOS_PONTE: WHATSAPP_API_KEY
+      # O MCP lê o espelho (fase 3), só leitura: precisa da senha do Postgres do espelho.
+      SEGREDOS_MCP: WHATSAPP_API_KEY ESPELHO_DB_PASSWORD WHISPER_CF_CLIENT_ID? WHISPER_CF_CLIENT_SECRET?
+      SEGREDOS_ESPELHO: ESPELHO_DB_PASSWORD
+      # O worker também baixa mídias da ponte, guarda no R2 e transcreve (fila da fase 2).
+      SEGREDOS_WORKER: ESPELHO_DB_PASSWORD WHATSAPP_API_KEY R2_ACCESS_KEY_ID? R2_SECRET_ACCESS_KEY? WHISPER_CF_CLIENT_ID? WHISPER_CF_CLIENT_SECRET?
+    volumes:
+      - segredos-ponte:/run/segredos/ponte
+      - segredos-mcp:/run/segredos/mcp
+      - segredos-espelho:/run/segredos/espelho
+      - segredos-worker:/run/segredos/worker
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/pronto"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  whatsapp-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile.bridge
+      args:
+        UID: "1000"
+        GID: "1000"
+    restart: unless-stopped
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4
+    entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
+                 "export API_KEY=\"$$WHATSAPP_API_KEY\"; exec /app/entrypoint-bridge.sh"]
+    environment:
+      - TZ=${TZ:-America/Sao_Paulo}
+      - DISABLE_AUTH_CHECK=false
+      - API_BIND_HOST=0.0.0.0
+    volumes:
+      - whatsapp-store:/app/whatsapp-bridge/store
+      - ./infra/segredos/com_segredos.sh:/usr/local/bin/com_segredos.sh:ro
+      - segredos-ponte:/run/segredos:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      segredos:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+    expose:
+      - "8080"
+
+  # Vaga 2 (fork-local): ponte-reserva, sem número até alguém pedir o código de pareamento pelo
+  # MCP (adicionar_numero). ESPERAR_PAREAMENTO evita o ciclo de QR, que reiniciaria o contêiner a
+  # cada 3 min. Volume próprio: a vaga fica presa à primeira conta que a ocupa.
+  whatsapp-bridge-2:
+    build:
+      context: .
+      dockerfile: Dockerfile.bridge
+      args:
+        UID: "1000"
+        GID: "1000"
+    restart: unless-stopped
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4
+    entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
+                 "export API_KEY=\"$$WHATSAPP_API_KEY\"; exec /app/entrypoint-bridge.sh"]
+    environment:
+      - TZ=${TZ:-America/Sao_Paulo}
+      - DISABLE_AUTH_CHECK=false
+      - API_BIND_HOST=0.0.0.0
+      - ESPERAR_PAREAMENTO=true
+    volumes:
+      - whatsapp-store-2:/app/whatsapp-bridge/store
+      - ./infra/segredos/com_segredos.sh:/usr/local/bin/com_segredos.sh:ro
+      - segredos-ponte:/run/segredos:ro
+    healthcheck:
+      # Sem número, o /api/health responde 503: aqui basta a API estar no ar.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      segredos:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+    expose:
+      - "8080"
+
+  whatsapp-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.mcp
+      args:
+        UID: "1000"
+        GID: "1000"
+    restart: unless-stopped
+    entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
+                 "export API_KEY=\"$$WHATSAPP_API_KEY\"; export ESPELHO_DB_URL=\"postgresql://espelho:$$ESPELHO_DB_PASSWORD@espelho-db:5432/espelho\"; exec /app/entrypoint-mcp.sh"]
+    environment:
+      - TZ=${TZ:-America/Sao_Paulo}
+      - MCP_TRANSPORT=streamable-http
+      - HOST=0.0.0.0
+      - PORT=8081
+      # Least-privilege: read/discovery only. "core" toolset = search/list/get tools (all
+      # read_only in upstream's own annotations). Cherry-picked extras: get_setup_qr +
+      # setup_status (pairing/status, read_only) and download_media (read_only; send_file/
+      # send_audio_message live in the same "media" toolset but are NOT enabled here).
+      # No send/edit/delete/group-management/presence/blocklist/newsletter capability.
+      # "espelho" (fork-local): resumo_do_periodo, buscar_no_espelho e consultar_espelho (Postgres
+      # do espelho, só leitura) e adicionar_numero, status_do_numero e remover_numero (vagas).
+      # Cada conta só é usada pelo dono: quem chama vem do JWT do Access (ver identidade.py).
+      - WHATSAPP_MCP_TOOLSETS=core,espelho
+      - WHATSAPP_MCP_TOOLS=get_setup_qr,setup_status,download_media
+      - BRIDGE_HOST=whatsapp-bridge
+      # Vagas: ponte de cada uma (a 1 é a do Camillo; a 2, reserva). Para ter mais vagas, repetir
+      # whatsapp-bridge-2 e espelho-worker-2 com outro número e acrescentar aqui.
+      - 'ESPELHO_VAGAS={"1": "http://whatsapp-bridge:8080", "2": "http://whatsapp-bridge-2:8080"}'
+      # Onde o volume de cada ponte está montado aqui (midia_da_mensagem lê o arquivo baixado).
+      - 'ESPELHO_STORES={"1": "/app/store", "2": "/app/store2"}'
+      # Identidade: aplicação do Access do Hub (cerebro-mcp, com o e-mail da pessoa) e a deste
+      # MCP (whatsapp-mcp, acesso direto pelo token de serviço do Camillo).
+      - ACESSO_AUD_HUB=${CEREBRO_ACCESS_AUD:-3e41d1a988a0fdc66f1eed34e39732411495c396c6c3a6459e36ee1dedbffe6b}
+      - ACESSO_AUD_DIRETO=${WHATSAPP_ACCESS_AUD:-ff9402ed7306fe1628c0e39e226eede173d9318005d7991f4eb81261a8c26459}
+      - 'ACESSO_PESSOAS={"camillo.cborges@bomgado.com": "Camillo", "ana.borges@bomgado.com": "Ana"}'
+      - ACESSO_DONO_DIRETO=Camillo
+      # Fork-local fix (see whatsapp-mcp-server/main.py) — without this, every request gets
+      # "421 Invalid Host header" once deployed behind a domain, since upstream only ever
+      # allowlists loopback Host headers. Must match the Host header the tunnel/proxy sends
+      # (i.e. your public domain, no scheme, no port).
+      - MCP_TRUSTED_HOSTS=${MCP_TRUSTED_HOSTS:?set to your public domain, e.g. whatsapp-mcp.bomgado.net}
+      # Voice-message transcription (fork-local, see transcribe.py): download_media POSTs
+      # audio to the whisper-mcp service. Leave WHISPER_URL empty to disable. The Cloudflare
+      # Access service token for it (WHISPER_CF_CLIENT_ID/SECRET) comes from the Key Vault.
+      - WHISPER_URL=${WHISPER_URL:-}
+      - WHISPER_LANGUAGE=${WHISPER_LANGUAGE:-pt}
+    volumes:
+      - whatsapp-store:/app/store
+      - whatsapp-store-2:/app/store2:ro
+      - ./infra/segredos/com_segredos.sh:/usr/local/bin/com_segredos.sh:ro
+      - segredos-mcp:/run/segredos:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8081), timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      whatsapp-bridge:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1'
+    expose:
+      - "8081"
+    networks:
+      default:
+      borda:
+        aliases: [mcp-servers_whatsapp_whatsapp-mcp, whatsapp-mcp]
+
+  web-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.web-ui
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      whatsapp-bridge:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          cpus: '0.5'
+    expose:
+      - "8080"
+
+  # Espelho do WhatsApp (fork-local; desenho na nota "Espelho do WhatsApp" do cofre):
+  # Postgres próprio com chats e mensagens copiados do banco interno da ponte (messages.db),
+  # independente dele e da plataforma de dados da empresa. Sem porta publicada.
+  espelho-db:
+    image: postgres:17.11
+    restart: unless-stopped
+    entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
+                 "export POSTGRES_PASSWORD=\"$$ESPELHO_DB_PASSWORD\"; exec docker-entrypoint.sh postgres"]
+    environment:
+      - TZ=${TZ:-America/Sao_Paulo}
+      - POSTGRES_DB=espelho
+      - POSTGRES_USER=espelho
+    volumes:
+      - espelho-db:/var/lib/postgresql/data
+      - ./infra/segredos/com_segredos.sh:/usr/local/bin/com_segredos.sh:ro
+      - segredos-espelho:/run/segredos:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U espelho -d espelho -h 127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      segredos:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+
+  # Lê o messages.db da ponte (modo só leitura no SQLite; o volume precisa estar montado com
+  # escrita só porque o SQLite em WAL grava o arquivo -shm até na leitura) e copia para o espelho.
+  espelho-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.espelho
+      args:
+        UID: "1000"
+        GID: "1000"
+    restart: unless-stopped
+    entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
+                 "export ESPELHO_DB_URL=\"postgresql://espelho:$$ESPELHO_DB_PASSWORD@espelho-db:5432/espelho\"; exec python principal.py"]
+    environment:
+      - TZ=${TZ:-America/Sao_Paulo}
+      - PONTE_DB=/ponte/messages.db
+      # Vaga 1, que já nasce com a conta do Camillo (schema conta_camillo; só ele a usa). Na
+      # primeira subida com contas, as tabelas antigas do public passaram para ela.
+      - VAGA=1
+      - CONTA=camillo
+      - DONO=Camillo
+      - INTERVALO_S=60
+      # Fila de mídias (fase 2): desligada enquanto R2_BUCKET estiver vazio.
+      - PONTE_URL=http://whatsapp-bridge:8080
+      - R2_ENDPOINT=${R2_ENDPOINT:-}
+      - R2_BUCKET=${R2_BUCKET:-}
+      - WHISPER_URL=${WHISPER_URL:-}
+      - WHISPER_LANGUAGE=${WHISPER_LANGUAGE:-pt}
+    volumes:
+      - whatsapp-store:/ponte
+      - ./infra/segredos/com_segredos.sh:/usr/local/bin/com_segredos.sh:ro
+      - segredos-worker:/run/segredos:ro
+    depends_on:
+      espelho-db:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+
+  # Vaga 2: espera o MCP registrar uma conta para ela (adicionar_numero) e então copia como a 1.
+  espelho-worker-2:
+    build:
+      context: .
+      dockerfile: Dockerfile.espelho
+      args:
+        UID: "1000"
+        GID: "1000"
+    restart: unless-stopped
+    entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
+                 "export ESPELHO_DB_URL=\"postgresql://espelho:$$ESPELHO_DB_PASSWORD@espelho-db:5432/espelho\"; exec python principal.py"]
+    environment:
+      - TZ=${TZ:-America/Sao_Paulo}
+      - PONTE_DB=/ponte/messages.db
+      - VAGA=2
+      - INTERVALO_S=60
+      - PONTE_URL=http://whatsapp-bridge-2:8080
+      - R2_ENDPOINT=${R2_ENDPOINT:-}
+      - R2_BUCKET=${R2_BUCKET:-}
+      - WHISPER_URL=${WHISPER_URL:-}
+      - WHISPER_LANGUAGE=${WHISPER_LANGUAGE:-pt}
+    volumes:
+      - whatsapp-store-2:/ponte
+      - ./infra/segredos/com_segredos.sh:/usr/local/bin/com_segredos.sh:ro
+      - segredos-worker:/run/segredos:ro
+    depends_on:
+      espelho-db:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+
+# Segredos: tmpfs (só em memória, nunca no disco). Um volume por consumidor.
+x-tmpfs: &tmpfs
+  driver: local
+  driver_opts:
+    type: tmpfs
+    device: tmpfs
+    o: size=64k,mode=0755
+
+volumes:
+  whatsapp-store:
+    external: true
+    name: mcp-servers_whatsapp_whatsapp-store
+  whatsapp-store-2:
+    external: true
+    name: mcp-servers_whatsapp_whatsapp-store-2
+  espelho-db:
+    external: true
+    name: mcp-servers_whatsapp_espelho-db
+  segredos-ponte: *tmpfs
+  segredos-mcp: *tmpfs
+  segredos-espelho: *tmpfs
+  segredos-worker: *tmpfs
+
+networks:
+  borda:
+    external: true
+    name: ${REDE_BORDA:-easypanel}
