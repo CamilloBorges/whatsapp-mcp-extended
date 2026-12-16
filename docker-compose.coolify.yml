@@ -1,9 +1,14 @@
 # Deploy no Coolify (recurso Docker Compose "whatsapp", projeto mcp-servers, servidor brasil-hostinger,
 # desde 16/12/2026; antes: EasyPanel, docker-compose.easypanel.yml). Mesmos serviços e mesmo desenho
 # do arquivo do EasyPanel (ver os comentários de lá); aqui muda só o que é do Coolify:
-# - Volumes de dados (sessões das pontes e Postgres do espelho) são os do EasyPanel, como externos:
-#   a troca não copia nada. Nunca rodar este arquivo e o do EasyPanel ao mesmo tempo: duas pontes
+# - Volumes das sessões das pontes são os do EasyPanel, como externos: a troca não copiou nada. Nunca rodar este arquivo e o do EasyPanel ao mesmo tempo: duas pontes
 #   na mesma sessão derrubam o número.
+# - O espelho fica no Postgres nativo do servidor (banco e usuário "espelho", desde 16/12/2026; antes
+#   era um Postgres em contêiner, com o volume mcp-servers_whatsapp_espelho-db, que ficou de reserva).
+#   O MCP e os workers chegam a ele por dados-postgres:5432 na rede "easypanel" (o contêiner
+#   dados-postgres-repasse), e o banco entra no backup diário do pg-backup para o R2. O usuário
+#   espelho não é superusuário: tem CREATEROLE (o worker cria leitor_<conta>) e
+#   createrole_self_grant = 'set, inherit' (para o MCP fazer SET ROLE nos papéis que ele cria).
 # - O whatsapp-mcp entra também na rede "easypanel" com os apelidos antigos: o Hub o chama por
 #   mcp-servers_whatsapp_whatsapp-mcp:8081 e o túnel EasyPanle leva whatsapp-mcp.bomgado.net até ele.
 # - Segredos vêm do Infisical (projeto mcp-servers, prod, identidade segredos-mcp-leitura), com o
@@ -29,13 +34,11 @@ services:
       SEGREDOS_PONTE: WHATSAPP_API_KEY
       # O MCP lê o espelho (fase 3), só leitura: precisa da senha do Postgres do espelho.
       SEGREDOS_MCP: WHATSAPP_API_KEY ESPELHO_DB_PASSWORD WHISPER_CF_CLIENT_ID? WHISPER_CF_CLIENT_SECRET?
-      SEGREDOS_ESPELHO: ESPELHO_DB_PASSWORD
       # O worker também baixa mídias da ponte, guarda no R2 e transcreve (fila da fase 2).
       SEGREDOS_WORKER: ESPELHO_DB_PASSWORD WHATSAPP_API_KEY R2_ACCESS_KEY_ID? R2_SECRET_ACCESS_KEY? WHISPER_CF_CLIENT_ID? WHISPER_CF_CLIENT_SECRET?
     volumes:
       - segredos-ponte:/run/segredos/ponte
       - segredos-mcp:/run/segredos/mcp
-      - segredos-espelho:/run/segredos/espelho
       - segredos-worker:/run/segredos/worker
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/pronto"]
@@ -137,7 +140,7 @@ services:
         GID: "1000"
     restart: unless-stopped
     entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
-                 "export API_KEY=\"$$WHATSAPP_API_KEY\"; export ESPELHO_DB_URL=\"postgresql://espelho:$$ESPELHO_DB_PASSWORD@espelho-db:5432/espelho\"; exec /app/entrypoint-mcp.sh"]
+                 "export API_KEY=\"$$WHATSAPP_API_KEY\"; export ESPELHO_DB_URL=\"postgresql://espelho:$$ESPELHO_DB_PASSWORD@dados-postgres:5432/espelho\"; exec /app/entrypoint-mcp.sh"]
     environment:
       - TZ=${TZ:-America/Sao_Paulo}
       - MCP_TRANSPORT=streamable-http
@@ -223,35 +226,8 @@ services:
     expose:
       - "8080"
 
-  # Espelho do WhatsApp (fork-local; desenho na nota "Espelho do WhatsApp" do cofre):
-  # Postgres próprio com chats e mensagens copiados do banco interno da ponte (messages.db),
-  # independente dele e da plataforma de dados da empresa. Sem porta publicada.
-  espelho-db:
-    image: postgres:17.11
-    restart: unless-stopped
-    entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
-                 "export POSTGRES_PASSWORD=\"$$ESPELHO_DB_PASSWORD\"; exec docker-entrypoint.sh postgres"]
-    environment:
-      - TZ=${TZ:-America/Sao_Paulo}
-      - POSTGRES_DB=espelho
-      - POSTGRES_USER=espelho
-    volumes:
-      - espelho-db:/var/lib/postgresql/data
-      - ./infra/segredos/com_segredos.sh:/usr/local/bin/com_segredos.sh:ro
-      - segredos-espelho:/run/segredos:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U espelho -d espelho -h 127.0.0.1"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-    depends_on:
-      segredos:
-        condition: service_healthy
-    deploy:
-      resources:
-        limits:
-          memory: 512M
-          cpus: '0.5'
+  # Espelho do WhatsApp (fork-local; desenho na nota "Espelho do WhatsApp" do cofre): chats e
+  # mensagens copiados do banco interno da ponte (messages.db) para o banco "espelho" do Postgres nativo.
 
   # Lê o messages.db da ponte (modo só leitura no SQLite; o volume precisa estar montado com
   # escrita só porque o SQLite em WAL grava o arquivo -shm até na leitura) e copia para o espelho.
@@ -264,7 +240,7 @@ services:
         GID: "1000"
     restart: unless-stopped
     entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
-                 "export ESPELHO_DB_URL=\"postgresql://espelho:$$ESPELHO_DB_PASSWORD@espelho-db:5432/espelho\"; exec python principal.py"]
+                 "export ESPELHO_DB_URL=\"postgresql://espelho:$$ESPELHO_DB_PASSWORD@dados-postgres:5432/espelho\"; exec python principal.py"]
     environment:
       - TZ=${TZ:-America/Sao_Paulo}
       - PONTE_DB=/ponte/messages.db
@@ -285,8 +261,11 @@ services:
       - ./infra/segredos/com_segredos.sh:/usr/local/bin/com_segredos.sh:ro
       - segredos-worker:/run/segredos:ro
     depends_on:
-      espelho-db:
+      segredos:
         condition: service_healthy
+    networks:
+      default:
+      borda:
     deploy:
       resources:
         limits:
@@ -303,7 +282,7 @@ services:
         GID: "1000"
     restart: unless-stopped
     entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
-                 "export ESPELHO_DB_URL=\"postgresql://espelho:$$ESPELHO_DB_PASSWORD@espelho-db:5432/espelho\"; exec python principal.py"]
+                 "export ESPELHO_DB_URL=\"postgresql://espelho:$$ESPELHO_DB_PASSWORD@dados-postgres:5432/espelho\"; exec python principal.py"]
     environment:
       - TZ=${TZ:-America/Sao_Paulo}
       - PONTE_DB=/ponte/messages.db
@@ -319,8 +298,11 @@ services:
       - ./infra/segredos/com_segredos.sh:/usr/local/bin/com_segredos.sh:ro
       - segredos-worker:/run/segredos:ro
     depends_on:
-      espelho-db:
+      segredos:
         condition: service_healthy
+    networks:
+      default:
+      borda:
     deploy:
       resources:
         limits:
@@ -342,12 +324,8 @@ volumes:
   whatsapp-store-2:
     external: true
     name: mcp-servers_whatsapp_whatsapp-store-2
-  espelho-db:
-    external: true
-    name: mcp-servers_whatsapp_espelho-db
   segredos-ponte: *tmpfs
   segredos-mcp: *tmpfs
-  segredos-espelho: *tmpfs
   segredos-worker: *tmpfs
 
 networks:
