@@ -106,6 +106,8 @@ func (s *Server) registerHandlers() {
 
 	// Message operations endpoints
 	http.HandleFunc("/api/send", SecureMiddleware(s.handleSendMessage))
+	// Relatórios automáticos: chave própria e destinos fixos (relatorio.go), sem a chave geral.
+	http.HandleFunc("/api/relatorio", SecurityHeadersMiddleware(RateLimitMiddleware(s.handleRelatorio)))
 	http.HandleFunc("/api/messages", SecureMiddleware(s.handleGetMessages))
 	http.HandleFunc("/api/chats", SecureMiddleware(s.handleGetChats))
 
