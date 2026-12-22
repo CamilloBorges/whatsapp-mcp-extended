@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -94,18 +95,22 @@ class _Resposta:
         return False
 
 
-def _infisical_falso(monkeypatch, segredos, pedidos):
+def _infisical_falso(monkeypatch, segredos, pedidos, por_pasta=None):
+    """segredos: os da raiz; por_pasta: {"/Pasta": {...}} para as demais pastas."""
     def urlopen(pedido, timeout):
         pedidos.append(pedido)
         if pedido.full_url.endswith("/universal-auth/login"):
             return _Resposta({"accessToken": "tok", "expiresIn": 60})
-        return _Resposta({"secrets": [{"secretKey": k, "secretValue": v} for k, v in segredos.items()]})
+        pasta = urllib.parse.parse_qs(urllib.parse.urlsplit(pedido.full_url).query)["secretPath"][0]
+        dados = segredos if pasta == "/" else (por_pasta or {}).get(pasta, {})
+        return _Resposta({"secrets": [{"secretKey": k, "secretValue": v} for k, v in dados.items()]})
     monkeypatch.setattr(segredos_mod.urllib.request, "urlopen", urlopen)
     monkeypatch.setenv("INFISICAL_URL", "https://cofre.exemplo/")
     monkeypatch.setenv("INFISICAL_PROJETO", "proj")
     monkeypatch.setenv("INFISICAL_CLIENT_ID", "id")
     monkeypatch.setenv("INFISICAL_CLIENT_SECRET", "segredo")
     monkeypatch.delenv("KEYVAULT_URL", raising=False)
+    monkeypatch.delenv("INFISICAL_PASTAS", raising=False)
 
 
 def test_infisical_le_o_ambiente_numa_requisicao_e_mapeia_o_nome(monkeypatch, tmp_path):
@@ -124,6 +129,22 @@ def test_infisical_le_o_ambiente_numa_requisicao_e_mapeia_o_nome(monkeypatch, tm
     assert all(p.get_header("User-agent") == "bomgado-segredos/1.0" for p in pedidos)
     entregar(ler, {"SEGREDOS_PG": "POSTGRES_PASSWORD"}, tmp_path)
     assert (tmp_path / "pg" / "segredos.env").read_text() == "POSTGRES_PASSWORD='p0'\n"
+
+
+def test_infisical_le_as_pastas_configuradas(monkeypatch):
+    pedidos = []
+    _infisical_falso(monkeypatch, {"A": "1"}, pedidos, {"/Logus": {"LOGUS_SMB_SENHA": "s"}})
+    monkeypatch.setenv("INFISICAL_PASTAS", "/ /Logus")
+    ler = segredos_mod.fonte()()
+    assert ler("a") == "1" and ler("logus-smb-senha") == "s"
+    assert len(pedidos) == 3  # login + uma leitura por pasta
+
+
+def test_infisical_nome_repetido_entre_pastas_e_erro(monkeypatch):
+    _infisical_falso(monkeypatch, {"A": "1"}, [], {"/Logus": {"A": "2"}})
+    monkeypatch.setenv("INFISICAL_PASTAS", "/ /Logus")
+    with pytest.raises(LookupError):
+        segredos_mod.fonte()()
 
 
 def test_infisical_vazio_e_erro(monkeypatch):

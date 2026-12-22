@@ -24,6 +24,7 @@ services:
     environment:
       INFISICAL_URL: ${INFISICAL_URL:-https://infisical.bomgado.net}
       INFISICAL_PROJETO: ${INFISICAL_PROJETO:-60d9daff-26a6-4e2a-a97d-658d8ecabe79}
+      INFISICAL_PASTAS: ${INFISICAL_PASTAS:-/ /WhatsApp}
       INFISICAL_CLIENT_ID: ${INFISICAL_CLIENT_ID:-}
       INFISICAL_CLIENT_SECRET: ${INFISICAL_CLIENT_SECRET:-}
       # Reserva (Azure Key Vault kv-bomgado-mcp): opcional.
@@ -31,7 +32,8 @@ services:
       AZURE_TENANT_ID: ${AZURE_TENANT_ID:-}
       AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:-}
       AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:-}
-      SEGREDOS_PONTE: WHATSAPP_API_KEY
+      # A vaga 1 também recebe a chave e os destinos dos relatórios automáticos (rota /api/relatorio).
+      SEGREDOS_PONTE: WHATSAPP_API_KEY WHATSAPP_API_KEY_RELATORIOS? WHATSAPP_DESTINOS_RELATORIOS?
       # O MCP lê o espelho (fase 3), só leitura: precisa da senha do Postgres do espelho.
       SEGREDOS_MCP: WHATSAPP_API_KEY ESPELHO_DB_PASSWORD WHISPER_CF_CLIENT_ID? WHISPER_CF_CLIENT_SECRET?
       # O worker também baixa mídias da ponte, guarda no R2 e transcreve (fila da fase 2).
@@ -61,8 +63,10 @@ services:
     dns:
       - 8.8.8.8
       - 8.8.4.4
+    # Relatórios automáticos (Airflow -> /api/relatorio): chave própria e lista fixa de destinos, só
+    # nesta vaga (a do Camillo). A vaga 2 não exporta essas variáveis, então a rota fica desligada nela.
     entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
-                 "export API_KEY=\"$$WHATSAPP_API_KEY\"; exec /app/entrypoint-bridge.sh"]
+                 "export API_KEY=\"$$WHATSAPP_API_KEY\" API_KEY_RELATORIOS=\"$${WHATSAPP_API_KEY_RELATORIOS:-}\" DESTINOS_RELATORIOS=\"$${WHATSAPP_DESTINOS_RELATORIOS:-}\"; exec /app/entrypoint-bridge.sh"]
     environment:
       - TZ=${TZ:-America/Sao_Paulo}
       - DISABLE_AUTH_CHECK=false
@@ -87,6 +91,12 @@ services:
           cpus: '0.5'
     expose:
       - "8080"
+    # Rede da plataforma de dados: o Airflow chega aqui por whatsapp-relatorios:8080 (só a rota
+    # /api/relatorio serve para ele; o resto pede a chave geral, que o Airflow não tem).
+    networks:
+      default:
+      plataforma:
+        aliases: [whatsapp-relatorios]
 
   # Vaga 2 (fork-local): ponte-reserva, sem número até alguém pedir o código de pareamento pelo
   # MCP (adicionar_numero). ESPERAR_PAREAMENTO evita o ciclo de QR, que reiniciaria o contêiner a
@@ -332,3 +342,6 @@ networks:
   borda:
     external: true
     name: ${REDE_BORDA:-easypanel}
+  plataforma:
+    external: true
+    name: ${REDE_PLATAFORMA:-plataforma}
