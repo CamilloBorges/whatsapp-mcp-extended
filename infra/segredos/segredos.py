@@ -20,6 +20,9 @@ No Infisical o nome é a própria variável (POSTGRES_PASSWORD); no Key Vault, e
 
 Relê o cofre a cada ATUALIZAR_A_CADA segundos (padrão 1 h): uma senha trocada no cofre chega ao
 serviço no próximo reinício dele. Falha na releitura só registra e mantém os arquivos atuais.
+
+Pastas do Infisical: INFISICAL_PASTAS, separadas por espaço (padrão só a raiz). Nome repetido entre
+pastas é erro.
 """
 import json
 import logging
@@ -126,17 +129,25 @@ def _leitor_do_infisical():
         with urllib.request.urlopen(pedido, timeout=30) as resposta:
             return json.load(resposta)
 
+    # Pastas lidas do ambiente (INFISICAL_PASTAS, separadas por espaço; padrão só a raiz). Ex.: "/ /Logus".
+    # O nome do segredo precisa ser único entre as pastas: repetido é erro, para não trocar um valor por outro.
+    pastas = os.getenv("INFISICAL_PASTAS", "/").split() or ["/"]
+
     def rodada():
         token = requisicao("/api/v1/auth/universal-auth/login", {
             "clientId": os.environ["INFISICAL_CLIENT_ID"],
             "clientSecret": os.environ["INFISICAL_CLIENT_SECRET"],
         })["accessToken"]
-        consulta = urllib.parse.urlencode({
-            "projectId": projeto, "environment": ambiente, "secretPath": "/",
-            "viewSecretValue": "true", "expandSecretReferences": "false", "includeImports": "false",
-        })
-        segredos = {s["secretKey"]: s["secretValue"]
-                    for s in requisicao(f"/api/v4/secrets?{consulta}", token=token)["secrets"]}
+        segredos: dict[str, str] = {}
+        for pasta in pastas:
+            consulta = urllib.parse.urlencode({
+                "projectId": projeto, "environment": ambiente, "secretPath": pasta,
+                "viewSecretValue": "true", "expandSecretReferences": "false", "includeImports": "false",
+            })
+            for s in requisicao(f"/api/v4/secrets?{consulta}", token=token)["secrets"]:
+                if s["secretKey"] in segredos:
+                    raise LookupError(f"Infisical: segredo {s['secretKey']} repetido em mais de uma pasta ({pasta})")
+                segredos[s["secretKey"]] = s["secretValue"]
         if not segredos:
             raise LookupError(f"Infisical: nenhum segredo em {ambiente} (projeto {projeto})")
         return lambda nome: segredos.get(nome.replace("-", "_").upper())

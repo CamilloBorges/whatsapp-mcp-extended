@@ -24,6 +24,7 @@ services:
     environment:
       INFISICAL_URL: ${INFISICAL_URL:-https://infisical.bomgado.net}
       INFISICAL_PROJETO: ${INFISICAL_PROJETO:-60d9daff-26a6-4e2a-a97d-658d8ecabe79}
+      INFISICAL_PASTAS: ${INFISICAL_PASTAS:-/ /WhatsApp}
       INFISICAL_CLIENT_ID: ${INFISICAL_CLIENT_ID:-}
       INFISICAL_CLIENT_SECRET: ${INFISICAL_CLIENT_SECRET:-}
       # Reserva (Azure Key Vault kv-bomgado-mcp): opcional.
