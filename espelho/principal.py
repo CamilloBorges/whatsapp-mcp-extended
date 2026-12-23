@@ -24,6 +24,7 @@ from pathlib import Path
 
 import psycopg
 
+from sem_midia import gravar_sem_midia
 from sincronizar import abrir_ponte, sincronizar_chats, sincronizar_mensagens
 
 MIGRACOES = Path(__file__).with_name("migracoes")
@@ -123,6 +124,11 @@ def ciclo(url: str, conta: str, ponte_db: str) -> None:
         with conectar(url, conta) as pg:
             chats = sincronizar_chats(ponte, pg)
             mensagens = sincronizar_mensagens(ponte, pg)
+            try:
+                if gravar_sem_midia(pg, Path(ponte_db).parent):
+                    log.info("lista de chats sem download automático atualizada")
+            except OSError:  # a lista só economiza disco: não pode parar a sincronização
+                log.exception("falha ao gravar a lista de chats sem download automático")
         if mensagens:
             log.info("sincronizado: %s chats, %s mensagens novas", chats, mensagens)
     finally:
