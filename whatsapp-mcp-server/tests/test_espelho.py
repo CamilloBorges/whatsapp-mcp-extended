@@ -268,6 +268,23 @@ def test_classificar_so_os_chats_da_propria_conta(banco):
         espelho.classificar("Camillo", [FAZENDA], "importante")
 
 
+def test_treinamento_so_aparece_quando_pedido(banco):
+    r = espelho.classificar("Camillo", ["Promoções"], "treinamento")
+    assert r["classificados"] == ["Promoções"] and "treinamento" in r["aviso"]
+
+    def no_resumo(**filtros):
+        return {c["chat"] for c in espelho.resumo_do_periodo("Camillo", "2026-10-19", **filtros)["chats"]}
+
+    def na_busca(**filtros):
+        return {x["chat"] for x in espelho.buscar("Camillo", "vacina", **filtros)["resultados"]}
+
+    assert "Promoções" not in no_resumo() and na_busca() == {"Operacional Fazenda"}
+    assert no_resumo(classificacoes=["treinamento"]) == na_busca(classificacoes=["treinamento"]) == {"Promoções"}
+    assert no_resumo(chat="promo") == na_busca(chat="promo") == {"Promoções"}  # pelo nome do chat
+    with pytest.raises(espelho.ErroEspelho, match="inválida"):
+        espelho.buscar("Camillo", "vacina", classificacoes=["ignorar"])
+
+
 def test_midia_da_mensagem_busca_na_ponte_da_conta_e_guarda_a_transcricao(banco, monkeypatch, tmp_path):
     import numeros
 

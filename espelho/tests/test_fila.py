@@ -125,3 +125,18 @@ def test_falha_volta_para_a_fila_sem_registro_parcial(pg, tmp_path):
 def test_reclassificar_traz_o_historico(pg):
     pg.execute("UPDATE chats SET classificacao = 'pessoal' WHERE jid = %s", (COTACAO,))
     assert enfileirar(pg) == 3  # AUD1, IMG1 e agora o COT1
+
+
+def test_treinamento_guarda_midias_e_migracao_troca_a_regra_antiga(pg):
+    # Banco de antes: a regra não conhecia "treinamento".
+    pg.execute("ALTER TABLE chats DROP CONSTRAINT chats_classificacao_check")
+    pg.execute(
+        "ALTER TABLE chats ADD CONSTRAINT chats_classificacao_check "
+        "CHECK (classificacao IN ('a_classificar', 'trabalho', 'pessoal', 'ruido', 'ignorar'))"
+    )
+    aplicar_migracoes(pg, "teste")
+    aplicar_migracoes(pg, "teste")  # roda a cada início do worker
+    pg.execute("UPDATE chats SET classificacao = 'treinamento' WHERE jid = %s", (COTACAO,))
+    assert enfileirar(pg) == 3  # AUD1, IMG1 e o COT1
+    with pytest.raises(psycopg.errors.CheckViolation):
+        pg.execute("UPDATE chats SET classificacao = 'outra' WHERE jid = %s", (COTACAO,))
