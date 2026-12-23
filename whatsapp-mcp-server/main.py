@@ -942,8 +942,9 @@ def resumo_do_periodo(
         inicio: Data (AAAA-MM-DD, o dia inteiro) ou data e hora (AAAA-MM-DDTHH:MM), hora de Porto Alegre
         fim: Opcional. Data (inclui o dia) ou data e hora (exclusiva). Sem fim: um dia a partir do início
         conta: Opcional. Qual dos seus números (status_do_numero lista); padrão: o primeiro
-        classificacoes: Quais chats entram: trabalho, pessoal, ruido, a_classificar
-            (padrão: trabalho, pessoal e a_classificar; o ruído fica de fora)
+        classificacoes: Quais chats entram: trabalho, pessoal, treinamento, ruido, a_classificar
+            (padrão: trabalho, pessoal e a_classificar). Treinamento (cursos e aulas) só quando a
+            pessoa pedir; ele também entra se você informar o chat
         chat: Opcional. Nome (parte dele) ou JID de um chat só
 
     Returns:
@@ -964,9 +965,11 @@ def buscar_no_espelho(
     chat: str | None = None,
     limite: int = 20,
     contexto: int = 2,
+    classificacoes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Busca em português nas mensagens e nas transcrições dos áudios, devolvendo cada achado com as
-    mensagens vizinhas (a mensagem encontrada vem marcada com »).
+    mensagens vizinhas (a mensagem encontrada vem marcada com »). Os grupos de treinamento (cursos e
+    aulas) ficam de fora: para pesquisar neles, quando a pessoa pedir, use classificacoes=["treinamento"].
 
     Args:
         texto: O que buscar. Aceita a sintaxe de busca web: "frase exata", -excluir, palavra OR outra
@@ -976,9 +979,19 @@ def buscar_no_espelho(
         chat: Opcional. Nome (parte dele) ou JID de um chat só
         limite: Máximo de achados, mais recentes primeiro (até 50)
         contexto: Mensagens antes e depois de cada achado (até 10)
+        classificacoes: Opcional. Quais chats entram: trabalho, pessoal, treinamento, ruido,
+            a_classificar (padrão: todos menos treinamento, que também entra se você informar o chat)
     """
     return _no_espelho(
-        _espelho_mod.buscar, texto=texto, conta=conta, desde=desde, ate=ate, chat=chat, limite=limite, contexto=contexto
+        _espelho_mod.buscar,
+        texto=texto,
+        conta=conta,
+        desde=desde,
+        ate=ate,
+        chat=chat,
+        limite=limite,
+        contexto=contexto,
+        classificacoes=classificacoes,
     )
 
 
@@ -991,7 +1004,8 @@ def consultar_espelho(sql: str, conta: str | None = None, limite: int = 200) -> 
     Tabelas: chats (jid, nome, tipo, classificacao, motivo, ultima_mensagem), mensagens (chat_jid, id,
     remetente, remetente_nome, enviada_por_mim, momento, texto, tipo_midia, arquivo, resposta_a, busca
     tsvector), transcricoes (chat_jid, id, texto, busca), midias (chat_jid, id, tipo, chave_r2, tamanho),
-    fila (status da fila de mídias).
+    fila (status da fila de mídias). Em buscas de conteúdo, deixe de fora os chats com classificacao
+    'treinamento', salvo se a pessoa pedir.
 
     Args:
         sql: A consulta
@@ -1047,15 +1061,17 @@ def classificar_chat(
     chats: list[str], classificacao: str, conta: str | None = None, motivo: str | None = None
 ) -> dict[str, Any]:
     """Classifica chats de um dos seus números. A classificação decide o que o espelho guarda:
-    trabalho e pessoal: texto, mídias e áudios transcritos; ruido: só o texto (e fica fora do
-    resumo_do_periodo); ignorar: as mensagens novas deixam de entrar; a_classificar: volta ao início.
+    trabalho e pessoal: texto, mídias e áudios transcritos; treinamento (cursos, aulas, instrução):
+    guarda o mesmo, mas fica fora do resumo_do_periodo e do buscar_no_espelho, salvo se pedido;
+    ruido: só o texto (e fica fora do resumo_do_periodo); ignorar: as mensagens novas
+    deixam de entrar; a_classificar: volta ao início.
     Para escolher, liste os chats com consultar_espelho (SELECT jid, nome, classificacao,
     ultima_mensagem FROM chats ORDER BY ultima_mensagem DESC). Sugira em lote e peça a confirmação
     da pessoa antes de classificar.
 
     Args:
         chats: JIDs ou nomes exatos dos chats (até 200)
-        classificacao: trabalho, pessoal, ruido, ignorar ou a_classificar
+        classificacao: trabalho, pessoal, treinamento, ruido, ignorar ou a_classificar
         conta: Opcional. Qual dos seus números; padrão: o primeiro
         motivo: Opcional. Por que (fica registrado no chat)
     """

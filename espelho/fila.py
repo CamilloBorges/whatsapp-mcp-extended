@@ -1,7 +1,7 @@
 """Fila de mídias do espelho: baixar da ponte, guardar no Cloudflare R2 e transcrever os áudios.
 
-Entra na fila toda mensagem com mídia de um chat "trabalho" ou "pessoal" que ainda não tem a mídia
-guardada. Como a regra é reavaliada a cada ciclo, reclassificar um chat já traz o histórico dele
+Entra na fila toda mensagem com mídia de um chat "trabalho", "pessoal" ou "treinamento" que ainda
+não tem a mídia guardada. Como a regra é reavaliada a cada ciclo, reclassificar um chat já traz o histórico dele
 (dentro de DIAS_MAX dias, porque o WhatsApp não mantém a mídia para sempre).
 
 O arquivo vem, nesta ordem: do download automático da ponte (store/<jid>/<arquivo>, se o tamanho
@@ -23,9 +23,9 @@ _INSEGURO = re.compile(r"[^a-zA-Z0-9._-]")
 
 
 def enfileirar(pg: psycopg.Connection, dias: int = DIAS_MAX, a_classificar: bool = False) -> int:
-    """Põe na fila as mídias ainda não guardadas dos chats trabalho/pessoal (e dos "a classificar",
+    """Põe na fila as mídias ainda não guardadas dos chats trabalho/pessoal/treinamento (e dos "a classificar",
     se a conta pedir: conta nova, ainda sem classificação); devolve quantas entraram."""
-    classes = ["trabalho", "pessoal"] + (["a_classificar"] if a_classificar else [])
+    classes = ["trabalho", "pessoal", "treinamento"] + (["a_classificar"] if a_classificar else [])
     cur = pg.execute(
         """
         INSERT INTO fila (chat_jid, id)

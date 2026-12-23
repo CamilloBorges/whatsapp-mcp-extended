@@ -15,8 +15,10 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 FUSO = "America/Sao_Paulo"
-CLASSIFICACOES = ("trabalho", "pessoal", "ruido", "a_classificar")
+CLASSIFICACOES = ("trabalho", "pessoal", "treinamento", "ruido", "a_classificar")
 CLASSIFICACOES_PADRAO = ("trabalho", "pessoal", "a_classificar")
+# Treinamento (cursos, aulas) só entra quando pedido: pela classificação ou pelo nome do chat.
+CLASSIFICACOES_BUSCA = ("trabalho", "pessoal", "ruido", "a_classificar")
 MAX_CARACTERES = 60_000
 MAX_LINHAS_SQL = 500
 TEMPO_MAXIMO = "20s"
@@ -41,6 +43,16 @@ def nome_de_conta(conta: str) -> str:
     if not _NOME_CONTA.match(conta):
         raise ErroEspelho(f"conta inválida: {conta!r} (letras minúsculas, números e _, começando por letra)")
     return conta
+
+
+def _classes(classificacoes: list[str] | None, padrao: tuple[str, ...], chat: str | None) -> list[str]:
+    """As classificações pedidas ou as do padrão (com o treinamento, se a pessoa disse o chat)."""
+    if not classificacoes:
+        return [*padrao, "treinamento"] if chat else list(padrao)
+    invalidas = set(classificacoes) - set(CLASSIFICACOES)
+    if invalidas:
+        raise ErroEspelho(f"classificação inválida: {', '.join(sorted(invalidas))} (use {', '.join(CLASSIFICACOES)})")
+    return list(classificacoes)
 
 
 def conectar(**opcoes: Any):
@@ -162,10 +174,7 @@ def resumo_do_periodo(
 ) -> dict[str, Any]:
     conta = conta_de(pessoa, conta)
     a, b = _periodo(inicio, fim)
-    escolhidas = list(classificacoes or CLASSIFICACOES_PADRAO)
-    invalidas = set(escolhidas) - set(CLASSIFICACOES)
-    if invalidas:
-        raise ErroEspelho(f"classificação inválida: {', '.join(sorted(invalidas))} (use {', '.join(CLASSIFICACOES)})")
+    escolhidas = _classes(classificacoes, CLASSIFICACOES_PADRAO, chat)
     filtro_chat, params = "", {"a": a, "b": b, "classes": escolhidas}
     if chat:
         filtro_chat = "AND (c.jid = %(chat)s OR c.nome ILIKE %(chat_like)s)"
@@ -247,12 +256,14 @@ def buscar(
     chat: str | None = None,
     limite: int = 20,
     contexto: int = 2,
+    classificacoes: list[str] | None = None,
 ) -> dict[str, Any]:
     conta = conta_de(pessoa, conta)
     if not texto or not texto.strip():
         raise ErroEspelho("informe o que buscar")
     limite, contexto = max(1, min(limite, 50)), max(0, min(contexto, 10))
-    filtros, params = [], {"q": texto, "limite": limite}
+    escolhidas = _classes(classificacoes, CLASSIFICACOES_BUSCA, chat)
+    filtros, params = [], {"q": texto, "limite": limite, "classes": escolhidas}
     if desde:
         filtros.append("m.momento >= %(desde)s")
         params["desde"] = _data(desde)[0]
@@ -268,7 +279,7 @@ def buscar(
         f"""
         SELECT m.chat_jid, m.id, m.momento, coalesce(nullif(trim(c.nome), ''), c.jid), c.tipo
         FROM mensagens m
-        JOIN chats c ON c.jid = m.chat_jid AND c.classificacao <> 'ignorar'
+        JOIN chats c ON c.jid = m.chat_jid AND c.classificacao = ANY(%(classes)s)
         LEFT JOIN transcricoes t ON t.chat_jid = m.chat_jid AND t.id = m.id,
              websearch_to_tsquery('portuguese', %(q)s) q
         WHERE (m.busca @@ q OR t.busca @@ q){onde}
@@ -310,18 +321,24 @@ def buscar(
                 "conversa": conversa,
             }
         )
-    return {"conta": conta, "busca": texto, "resultados": resultados, "ha_mais": mais}
+    return {
+        "conta": conta,
+        "busca": texto,
+        "classificacoes": escolhidas,
+        "resultados": resultados,
+        "ha_mais": mais,
+    }
 
 
-CLASSIFICAVEIS = ("trabalho", "pessoal", "ruido", "ignorar", "a_classificar")
+CLASSIFICAVEIS = ("trabalho", "pessoal", "treinamento", "ruido", "ignorar", "a_classificar")
 
 
 def classificar(
     pessoa: str | None, chats: list[str], classificacao: str, conta: str | None = None, motivo: str | None = None
 ) -> dict[str, Any]:
     """Classifica chats da própria conta (pelo JID ou pelo nome exato, sem diferenciar maiúsculas).
-    trabalho/pessoal: mídias guardadas e áudios transcritos; ruido: só o texto; ignorar: as
-    mensagens novas deixam de entrar no espelho."""
+    trabalho/pessoal: mídias guardadas e áudios transcritos; treinamento: igual, mas fora do resumo
+    e da busca, salvo se pedido; ruido: só o texto; ignorar: as mensagens novas deixam de entrar no espelho."""
     conta = conta_de(pessoa, conta)
     if classificacao not in CLASSIFICAVEIS:
         raise ErroEspelho(f"classificação inválida: {classificacao!r} (use {', '.join(CLASSIFICAVEIS)})")
@@ -350,8 +367,8 @@ def classificar(
         "classificacao": classificacao,
         "classificados": feitos,
         "nao_encontrados": nao_achados,
-        "aviso": "As mídias recentes dos chats de trabalho e pessoal entram na fila em até 1 minuto."
-        if classificacao in ("trabalho", "pessoal")
+        "aviso": "As mídias recentes dos chats de trabalho, pessoal e treinamento entram na fila em até 1 minuto."
+        if classificacao in ("trabalho", "pessoal", "treinamento")
         else None,
     }
 
