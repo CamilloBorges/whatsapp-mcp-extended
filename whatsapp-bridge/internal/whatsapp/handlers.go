@@ -174,8 +174,9 @@ func (c *Client) HandleMessage(messageStore *database.MessageStore, webhookManag
 
 	// Auto-download media while CDN URL is still fresh.
 	// Fork: skip contacts' Status updates (status@broadcast) — they were ~60% of the store
-	// volume (7 GB in 14 days) and are never used.
-	if mediaType != "" && (url != "" || directPath != "") && chatJID != "status@broadcast" {
+	// volume (7 GB in 14 days) and are never used. Chats the mirror worker lists as noise are
+	// skipped too (see skipAutoDownload).
+	if mediaType != "" && (url != "" || directPath != "") && chatJID != "status@broadcast" && !skipAutoDownload(chatJID) {
 		go c.autoDownloadMedia(msg.Info.ID, chatJID, mediaType, filename, url, directPath, mediaKey, fileSHA256, fileEncSHA256, fileLength)
 	}
 
@@ -337,6 +338,25 @@ func (c *Client) historyMessageSender(chat types.JID, key *waCommon.MessageKey) 
 		return c.Store.ID.ToNonAD().String(), true
 	}
 	return chat.ToNonAD().String(), isFromMe
+}
+
+// skipAutoDownloadFile lists, one JID per line, the chats whose media is not auto-downloaded.
+// The mirror worker keeps it up to date in the store directory (espelho/sem_midia.py).
+const skipAutoDownloadFile = "sem_midia.txt"
+
+// skipAutoDownload reports whether chatJID is in the skip list. A missing or unreadable list
+// skips nothing. Media requested through the API is still downloaded.
+func skipAutoDownload(chatJID string) bool {
+	data, err := os.ReadFile(filepath.Join(config.StoreDir(), skipAutoDownloadFile))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == chatJID {
+			return true
+		}
+	}
+	return false
 }
 
 // autoDownloadMedia downloads and saves media to disk immediately after receiving a message,
