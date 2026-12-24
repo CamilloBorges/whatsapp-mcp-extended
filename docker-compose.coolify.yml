@@ -32,8 +32,9 @@ services:
       AZURE_TENANT_ID: ${AZURE_TENANT_ID:-}
       AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:-}
       AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:-}
-      # A vaga 1 também recebe a chave e os destinos dos relatórios automáticos (rota /api/relatorio).
-      SEGREDOS_PONTE: WHATSAPP_API_KEY WHATSAPP_API_KEY_RELATORIOS? WHATSAPP_DESTINOS_RELATORIOS?
+      # A vaga 1 também recebe a chave e os destinos dos relatórios automáticos (rota /api/relatorio)
+      # e a chave e os chats da leitura automática (rota /api/leitura, ex.: o grupo dos Caixas).
+      SEGREDOS_PONTE: WHATSAPP_API_KEY WHATSAPP_API_KEY_RELATORIOS? WHATSAPP_DESTINOS_RELATORIOS? WHATSAPP_API_KEY_LEITURA? WHATSAPP_CHATS_LEITURA?
       # O MCP lê o espelho (fase 3), só leitura: precisa da senha do Postgres do espelho.
       SEGREDOS_MCP: WHATSAPP_API_KEY ESPELHO_DB_PASSWORD WHISPER_CF_CLIENT_ID? WHISPER_CF_CLIENT_SECRET?
       # O worker também baixa mídias da ponte, guarda no R2 e transcreve (fila da fase 2).
@@ -63,10 +64,11 @@ services:
     dns:
       - 8.8.8.8
       - 8.8.4.4
-    # Relatórios automáticos (Airflow -> /api/relatorio): chave própria e lista fixa de destinos, só
-    # nesta vaga (a do Camillo). A vaga 2 não exporta essas variáveis, então a rota fica desligada nela.
+    # Relatórios automáticos (Airflow -> /api/relatorio) e leitura automática (Airflow -> /api/leitura):
+    # chaves próprias e listas fixas de destinos e de chats, só nesta vaga (a do Camillo). A vaga 2 não
+    # exporta essas variáveis, então as rotas ficam desligadas nela.
     entrypoint: ["sh", "/usr/local/bin/com_segredos.sh", "sh", "-c",
-                 "export API_KEY=\"$$WHATSAPP_API_KEY\" API_KEY_RELATORIOS=\"$${WHATSAPP_API_KEY_RELATORIOS:-}\" DESTINOS_RELATORIOS=\"$${WHATSAPP_DESTINOS_RELATORIOS:-}\"; exec /app/entrypoint-bridge.sh"]
+                 "export API_KEY=\"$$WHATSAPP_API_KEY\" API_KEY_RELATORIOS=\"$${WHATSAPP_API_KEY_RELATORIOS:-}\" DESTINOS_RELATORIOS=\"$${WHATSAPP_DESTINOS_RELATORIOS:-}\" API_KEY_LEITURA=\"$${WHATSAPP_API_KEY_LEITURA:-}\" CHATS_LEITURA=\"$${WHATSAPP_CHATS_LEITURA:-}\"; exec /app/entrypoint-bridge.sh"]
     environment:
       - TZ=${TZ:-America/Sao_Paulo}
       - DISABLE_AUTH_CHECK=false
@@ -91,8 +93,8 @@ services:
           cpus: '0.5'
     expose:
       - "8080"
-    # Rede da plataforma de dados: o Airflow chega aqui por whatsapp-relatorios:8080 (só a rota
-    # /api/relatorio serve para ele; o resto pede a chave geral, que o Airflow não tem).
+    # Rede da plataforma de dados: o Airflow chega aqui por whatsapp-relatorios:8080 (só as rotas
+    # /api/relatorio e /api/leitura servem para ele; o resto pede a chave geral, que o Airflow não tem).
     networks:
       default:
       plataforma:
